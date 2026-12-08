@@ -1,0 +1,48 @@
+name: ADO self-hosted agent
+
+# Runs an Azure Pipelines agent on a GitHub-hosted Ubuntu runner for a fixed
+# window, registered in the SST-Ansible pool, then deregisters it.
+# Secrets: ADO_ORG_URL (https://dev.azure.com/<org>) and ADO_PAT (Agent Pools: Read & manage).
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long the agent stays online
+        default: "40"
+      pool:
+        description: Agent pool
+        default: SST-Ansible
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      ADO_ORG_URL: ${{ secrets.ADO_ORG_URL }}
+      ADO_PAT: ${{ secrets.ADO_PAT }}
+      AGENT_NAME: gha-${{ github.run_id }}
+    steps:
+      - name: Download agent
+        run: |
+          set -euo pipefail
+          tag=$(curl -fsSL https://api.github.com/repos/microsoft/azure-pipelines-agent/releases/latest | jq -r .tag_name)
+          v=${tag#v}
+          mkdir -p agent
+          for base in https://download.agent.dev.azure.com/agent https://vstsagentpackage.azureedge.net/agent; do
+            if curl -fsSL "$base/$v/vsts-agent-linux-x64-$v.tar.gz" -o agent.tgz; then break; fi
+          done
+          tar xzf agent.tgz -C agent
+          echo "agent $v"
+      - name: Configure agent
+        working-directory: agent
+        run: |
+          ./config.sh --unattended --url "$ADO_ORG_URL" --auth pat --token "$ADO_PAT" \
+            --pool "${{ inputs.pool }}" --agent "$AGENT_NAME" --replace --acceptTeeEula
+      - name: Run agent
+        working-directory: agent
+        run: timeout "${{ inputs.minutes }}m" ./run.sh || true
+      - name: Remove agent
+        if: always()
+        working-directory: agent
+        run: ./config.sh remove --unattended --auth pat --token "$ADO_PAT" || true
